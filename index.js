@@ -14,7 +14,7 @@ const TEXT = [
   '{"nodes":["你的笔记本","路由器","网站服务器"],"links":[[0,1,"源 192.168.1.3","目的 192.168.1.3"],[1,2,"源 203.0.113.5","目的 203.0.113.5"]]}',
   '```',
   '可选字段：',
-  '- direction：row（默认横向）或 column（纵向）。',
+  '- direction：auto（默认；按渲染容器宽度自动在 row / column / snake 间选择）、row（强制横向）、column（强制纵向）、snake（多节点自动折行的蛇形排版）。一般不用写，交给 auto 即可。',
   '- nodes：字符串即标签；也可写对象 {id?,label,sublabel?,tone?}。tone ∈ blue/orange/green/gray/purple/red，省略则按顺序自动配色；id 省略时用下标即可被 links 引用。',
   '- links：数组简写 [from,to,forward?,backward?,tone?]，from/to 用节点下标或 id；也可写对象 {from,to,forward?,backward?,tone?}。给 backward 即画双向箭头（上 forward、下 backward）；tone 省略沿用起点节点颜色。',
   '- title：可选标题。',

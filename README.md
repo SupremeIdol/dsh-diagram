@@ -55,7 +55,8 @@ DNAT —— 数据包进来时改写目的地址：
 
 ### 规格
 
-- `direction`：`"row"`（默认，横向）或 `"column"`（纵向）
+- `direction`：`"auto"`（默认，按渲染容器宽度自动在 `row` / `column` / `snake` 间选择）、`"row"`（强制横向）、`"column"`（强制纵向）、`"snake"`（多节点自动折行蛇形）。一般不用写。
+  - 自动规则：横排放得下就横排；放不下且竖排总高 ≤ 900px 就竖排；再长则蛇形折行（每行按宽度贪心、相邻行反向走）。
 - `title`：可选标题
 - `nodes`：`{ id?, label, sublabel?, tone? }` 数组 —— 也可直接写字符串数组 `[label, ...]`
 - `links`：`{ from, to, tone?, forward?, backward? }` 数组 —— 也可写 `[from, to, forward?, backward?, tone?]`

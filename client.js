@@ -25,8 +25,8 @@ window.__ModuleLoader__.load({
       return TONES[name] || TONES.gray
     }
 
-    // Build a deterministic scene (all coordinates resolved) from a spec.
-    // Throws on invalid input so the caller can fall back to the plain block.
+    // Rough text width estimator (CJK wide, ascii narrow). Good enough to
+    // reserve space for labels so they never overlap boxes.
     function measureText(value, size) {
       const str = String(value == null ? '' : value)
       let w = 0
@@ -39,16 +39,37 @@ window.__ModuleLoader__.load({
       return w
     }
 
-    function buildScene(spec) {
+    const PAD = 26
+    const ROW_H = 76
+    const ROW_GAP = 128
+    const COL_H = 62
+    const COL_GAP = 92
+    const SNAKE_ROW_GAP = 90
+
+    // Choose how to lay the graph out.
+    //  - explicit direction ("row" / "column" / "snake") always wins
+    //  - otherwise "auto": use horizontal if it fits the available width,
+    //    else vertical if that stays under 900px tall, else serpentine rows.
+    function decideLayout(spec, widths, gaps, availW) {
+      const dir = spec.direction
+      if (dir === 'row' || dir === 'column' || dir === 'snake') return dir
+      const n = widths.length
+      const rowTotal = PAD * 2 + widths.reduce(function (s, w) { return s + w }, 0) +
+        gaps.reduce(function (s, g) { return s + g }, 0)
+      const W = Number(availW) || 0
+      if (!(W > 0)) return 'row' // first paint / streaming: default to row
+      if (rowTotal <= W) return 'row'
+      const titleBand = 0 // title height is added by caller; keep decision height independent
+      const colTotal = PAD * 2 + titleBand + n * COL_H + (n - 1) * COL_GAP
+      if (colTotal <= 900) return 'column'
+      return 'snake'
+    }
+
+    function buildScene(spec, availW) {
       const nodes = Array.isArray(spec.nodes) ? spec.nodes : []
       if (!nodes.length) throw new Error('diagram: no nodes')
-      const rowMode = spec.direction !== 'column'
       const title = typeof spec.title === 'string' && spec.title ? spec.title : ''
-      const pad = 26
       const titleBand = title ? 34 : 0
-      const baseBoxW = rowMode ? 156 : 190
-      const boxH = rowMode ? 76 : 62
-      const baseGap = rowMode ? 128 : 92
       const n = nodes.length
 
       const nodeDefs = []
@@ -62,7 +83,7 @@ window.__ModuleLoader__.load({
         const label = node.label == null ? (node.id != null ? String(node.id) : String(i)) : String(node.label)
         const sub = node.sublabel == null ? '' : String(node.sublabel)
         const needW = Math.max(measureText(label, 15) + 36, measureText(sub, 12.5) + 28)
-        const w = Math.max(baseBoxW, Math.ceil(needW))
+        const w = Math.max(156, Math.ceil(needW))
         const nodeId = node.id != null ? String(node.id) : String(i)
         nodeDefs.push({ nodeId: nodeId, toneName: toneName, tone: TONES[toneName], label: label, sub: sub, w: w })
         indexById[nodeId] = i
@@ -94,12 +115,29 @@ window.__ModuleLoader__.load({
         })
       }
 
+      // Horizontal gaps between consecutive nodes, widened to fit arrow labels.
+      const gaps = new Array(Math.max(0, n - 1)).fill(ROW_GAP)
+      for (const l of linkDefs) {
+        if (!l.adjacent) continue
+        const gi = Math.min(l.ai, l.bi)
+        const need = Math.max(measureText(l.forward, 11.5), measureText(l.backward, 11.5)) + 30
+        if (need > gaps[gi]) gaps[gi] = Math.ceil(need)
+      }
+
+      const layout = decideLayout(
+        spec,
+        nodeDefs.map(function (d) { return d.w }),
+        gaps,
+        availW,
+      )
+
       const scene = {
         width: 0,
         height: 0,
-        pad: pad,
+        pad: PAD,
         titleBand: titleBand,
         title: title,
+        layout: layout,
         boxes: [],
         arrows: [],
         accents: [],
@@ -110,27 +148,20 @@ window.__ModuleLoader__.load({
       let laneCount = 0
       for (const l of linkDefs) if (!l.adjacent) laneCount++
 
-      if (rowMode) {
-        const gaps = new Array(Math.max(0, n - 1)).fill(baseGap)
-        for (const l of linkDefs) {
-          if (!l.adjacent) continue
-          const gi = Math.min(l.ai, l.bi)
-          const need = Math.max(measureText(l.forward, 11.5), measureText(l.backward, 11.5)) + 28
-          if (need > gaps[gi]) gaps[gi] = Math.ceil(need)
-        }
-        let x = pad
-        let right = pad
+      if (layout === 'row') {
+        let x = PAD
+        let right = PAD
         for (let i = 0; i < n; i++) {
           const d = nodeDefs[i]
-          scene.boxes.push({ x: x, y: pad + titleBand, w: d.w, h: boxH, cx: x + d.w / 2, cy: pad + titleBand + boxH / 2, label: d.label, sub: d.sub, tone: d.tone, toneName: d.toneName })
+          scene.boxes.push({ x: x, y: PAD + titleBand, w: d.w, h: ROW_H, cx: x + d.w / 2, cy: PAD + titleBand + ROW_H / 2, label: d.label, sub: d.sub, tone: d.tone, toneName: d.toneName })
           x += d.w
           right = x
           if (i < n - 1) x += gaps[i]
         }
         scene.extraBottom = laneCount ? 34 + (laneCount - 1) * 22 + 28 : 0
-        scene.width = right + pad
-        scene.height = pad * 2 + titleBand + boxH + scene.extraBottom
-        const boxBottom = pad + titleBand + boxH
+        scene.width = right + PAD
+        scene.height = PAD * 2 + titleBand + ROW_H + scene.extraBottom
+        const boxBottom = PAD + titleBand + ROW_H
         let lane = 0
         for (const l of linkDefs) {
           const A = scene.boxes[l.ai]
@@ -155,18 +186,18 @@ window.__ModuleLoader__.load({
             scene.arrows.push({ d: d, tone: tone.accent, label: l.forward, lx: midX, ly: boxBottom + bow + 4, anchor: 'middle' })
           }
         }
-      } else {
-        const maxW = nodeDefs.reduce(function (m, d) { return Math.max(m, d.w) }, baseBoxW)
+      } else if (layout === 'column') {
+        const maxW = nodeDefs.reduce(function (m, d) { return Math.max(m, d.w) }, 190)
         scene.extraRight = laneCount ? 34 + (laneCount - 1) * 22 + 28 : 0
-        scene.width = pad * 2 + maxW + scene.extraRight
-        const bx = pad
-        let y = pad + titleBand
+        scene.width = PAD * 2 + maxW + scene.extraRight
+        const bx = PAD
+        let y = PAD + titleBand
         for (let i = 0; i < n; i++) {
           const d = nodeDefs[i]
-          scene.boxes.push({ x: bx, y: y, w: maxW, h: boxH, cx: bx + maxW / 2, cy: y + boxH / 2, label: d.label, sub: d.sub, tone: d.tone, toneName: d.toneName })
-          y += boxH + baseGap
+          scene.boxes.push({ x: bx, y: y, w: maxW, h: COL_H, cx: bx + maxW / 2, cy: y + COL_H / 2, label: d.label, sub: d.sub, tone: d.tone, toneName: d.toneName })
+          y += COL_H + COL_GAP
         }
-        scene.height = pad * 2 + titleBand + n * boxH + (n - 1) * baseGap
+        scene.height = PAD * 2 + titleBand + n * COL_H + (n - 1) * COL_GAP
         let lane = 0
         for (const l of linkDefs) {
           const A = scene.boxes[l.ai]
@@ -193,12 +224,95 @@ window.__ModuleLoader__.load({
             scene.arrows.push({ d: d, tone: tone.accent, label: l.forward, lx: edgeX + bow + 4, ly: midY, anchor: 'start' })
           }
         }
+      } else {
+        // serpentine: greedy rows, alternating direction, U-connectors at the sides
+        const avail = Number(availW) || 0
+        const innerFull = avail > PAD * 2 ? avail - PAD * 2 : 900
+        const innerW = Math.max(80, innerFull - 64) // reserve room for the side connectors
+        const rows = []
+        let cur = []
+        let curW = 0
+        for (let i = 0; i < n; i++) {
+          const w = nodeDefs[i].w
+          const add = cur.length ? gaps[i - 1] + w : w
+          if (cur.length && curW + add > innerW) {
+            rows.push(cur)
+            cur = [i]
+            curW = w
+          } else {
+            cur.push(i)
+            curW += add
+          }
+        }
+        if (cur.length) rows.push(cur)
+        const rowW = rows.map(function (list) {
+          let s = 0
+          for (let j = 0; j < list.length; j++) {
+            s += nodeDefs[list[j]].w
+            if (j < list.length - 1) s += gaps[list[j]]
+          }
+          return s
+        })
+        const maxRowW = rowW.reduce(function (m, w) { return Math.max(m, w) }, 0)
+        const rowCount = rows.length
+        const needSide = rowCount > 1 ? 64 : 0
+        scene.extraRight = needSide
+        scene.extraBottom = laneCount ? 34 + (laneCount - 1) * 22 + 28 : 0
+        scene.width = PAD * 2 + maxRowW + needSide
+        scene.height = PAD * 2 + titleBand + rowCount * ROW_H + (rowCount - 1) * SNAKE_ROW_GAP + scene.extraBottom
+        const rowOf = {}
+        for (let r = 0; r < rowCount; r++) {
+          const list = rows[r]
+          const y = PAD + titleBand + r * (ROW_H + SNAKE_ROW_GAP)
+          let prefix = 0
+          for (let j = 0; j < list.length; j++) {
+            const idx = list[j]
+            const d = nodeDefs[idx]
+            const x = r % 2 === 0 ? PAD + prefix : PAD + (rowW[r] - prefix - d.w)
+            scene.boxes[idx] = { x: x, y: y, w: d.w, h: ROW_H, cx: x + d.w / 2, cy: y + ROW_H / 2, label: d.label, sub: d.sub, tone: d.tone, toneName: d.toneName }
+            rowOf[idx] = r
+            prefix += d.w + (j < list.length - 1 ? gaps[idx] : 0)
+          }
+        }
+        const boxBottomAll = PAD + titleBand + (rowCount - 1) * (ROW_H + SNAKE_ROW_GAP) + ROW_H
+        let lane = 0
+        for (const l of linkDefs) {
+          const A = scene.boxes[l.ai]
+          const B = scene.boxes[l.bi]
+          const tone = TONES[l.toneName]
+          scene.accents.push(tone.accent)
+          if (l.adjacent && rowOf[l.ai] === rowOf[l.bi]) {
+            const forwardFlow = B.cx >= A.cx
+            const x1 = forwardFlow ? A.x + A.w : A.x
+            const x2 = forwardFlow ? B.x : B.x + B.w
+            if (l.backward) {
+              scene.arrows.push({ x1: x1, y1: A.cy - 16, x2: x2, y2: A.cy - 16, tone: tone.accent, label: l.forward, lx: (x1 + x2) / 2, ly: A.cy - 25, anchor: 'middle' })
+              scene.arrows.push({ x1: x2, y1: A.cy + 16, x2: x1, y2: A.cy + 16, tone: tone.accent, label: l.backward, lx: (x1 + x2) / 2, ly: A.cy + 38, anchor: 'middle' })
+            } else {
+              scene.arrows.push({ x1: x1, y1: A.cy, x2: x2, y2: A.cy, tone: tone.accent, label: l.forward, lx: (x1 + x2) / 2, ly: A.cy - 12, anchor: 'middle' })
+            }
+          } else if (l.adjacent) {
+            const r = rowOf[l.ai]
+            const right = r % 2 === 0
+            const xEdge = right ? PAD + maxRowW + 10 : PAD - 10
+            const xA = right ? A.x + A.w : A.x
+            const xB = right ? B.x + B.w : B.x
+            const d = 'M ' + xA + ' ' + A.cy + ' L ' + xEdge + ' ' + A.cy + ' L ' + xEdge + ' ' + B.cy + ' L ' + xB + ' ' + B.cy
+            scene.arrows.push({ d: d, tone: tone.accent, label: l.forward, lx: xEdge + 8, ly: (A.cy + B.cy) / 2 - 4, anchor: 'start' })
+          } else {
+            const bow = 34 + lane * 22
+            const midX = (A.cx + B.cx) / 2
+            const d = 'M ' + A.cx + ' ' + boxBottomAll + ' Q ' + midX + ' ' + (boxBottomAll + bow * 2) + ' ' + B.cx + ' ' + (boxBottomAll + 1)
+            lane++
+            scene.arrows.push({ d: d, tone: tone.accent, label: l.forward, lx: midX, ly: boxBottomAll + bow + 4, anchor: 'middle' })
+          }
+        }
       }
 
       return scene
     }
 
-    function renderScene(scene, keyPrefix) {
+    function renderScene(scene, keyPrefix, fixedWidthPx) {
       const defs = []
       const seen = Object.create(null)
       for (let i = 0; i < scene.accents.length; i++) {
@@ -273,14 +387,21 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const fixed = !!(fixedWidthPx && fixedWidthPx > 0)
       return e(
         'svg',
         {
           viewBox: '0 0 ' + scene.width + ' ' + scene.height,
-          width: '100%',
+          width: fixed ? scene.width + 'px' : '100%',
           role: 'img',
           preserveAspectRatio: 'xMidYMid meet',
-          style: { display: 'block', width: '100%', maxWidth: scene.width + 'px', height: 'auto', margin: '10px 0' },
+          style: {
+            display: 'block',
+            width: fixed ? scene.width + 'px' : '100%',
+            maxWidth: fixed ? 'none' : scene.width + 'px',
+            height: 'auto',
+            margin: '10px 0',
+          },
         },
         e('defs', { key: 'defs' }, defs),
         kids,
@@ -292,6 +413,24 @@ window.__ModuleLoader__.load({
       const keyPrefix = React.useMemo(function () {
         return 'dgm' + Math.random().toString(36).slice(2, 9)
       }, [code])
+      const wrapRef = React.useRef(null)
+      const [availW, setAvailW] = React.useState(0)
+
+      React.useLayoutEffect(function () {
+        const el = wrapRef.current
+        if (!el) return
+        if (typeof ResizeObserver !== 'undefined') {
+          const ro = new ResizeObserver(function () {
+            setAvailW(el.clientWidth || 0)
+          })
+          ro.observe(el)
+          setAvailW(el.clientWidth || 0)
+          return function () {
+            ro.disconnect()
+          }
+        }
+        setAvailW(el.clientWidth || 0)
+      }, [])
 
       if (props.streaming) return props.children
       let spec = null
@@ -304,11 +443,16 @@ window.__ModuleLoader__.load({
 
       let scene = null
       try {
-        scene = buildScene(spec)
+        scene = buildScene(spec, availW)
       } catch (err) {
         return props.children
       }
-      return e('div', { style: { width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' } }, renderScene(scene, keyPrefix))
+      const scroll = availW > 0 && scene.width > availW
+      return e(
+        'div',
+        { ref: wrapRef, style: { width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' } },
+        renderScene(scene, keyPrefix, scroll ? scene.width : 0),
+      )
     }
 
     function sanitizeSvg(code) {

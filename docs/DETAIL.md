@@ -12,7 +12,8 @@
 
 ## JSON 字段（都可选，除 nodes 外）
 
-- `direction`：`row`（默认，横向）或 `column`（纵向）。
+- `direction`：`auto`（默认；按渲染容器实际宽度自动在 `row` / `column` / `snake` 间选择）、`row`（强制横向）、`column`（强制纵向）、`snake`（多节点自动折行蛇形）。
+  - 自动规则：横排总宽放得下 → 横排；否则竖排总高 ≤ 900px → 竖排；再长 → 蛇形（每行按宽度贪心、相邻行方向相反、行间用侧边连接线）。窗口/侧栏宽度变化时会自动重算。
 - `title`：可选标题。
 - `nodes[]`：字符串即标签；也可写对象 `{id?, label, sublabel?, tone?}`。
   - `tone` ∈ `blue|orange|green|gray|purple|red`，**省略则按顺序自动配色**。
