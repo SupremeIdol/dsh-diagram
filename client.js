@@ -188,7 +188,18 @@ window.__ModuleLoader__.load({
         }
       } else if (layout === 'column') {
         const maxW = nodeDefs.reduce(function (m, d) { return Math.max(m, d.w) }, 190)
-        scene.extraRight = laneCount ? 34 + (laneCount - 1) * 22 + 28 : 0
+        // Reserve right-side room for curved (non-adjacent) links AND their labels,
+        // otherwise long labels get clipped by the SVG edge.
+        const nonAdj = linkDefs.filter(function (l) { return !l.adjacent })
+        let extraRight = 0
+        let arcLane = 0
+        for (const l of nonAdj) {
+          const bow = 34 + arcLane * 22
+          arcLane++
+          const labelW = measureText(l.forward, 11.5)
+          extraRight = Math.max(extraRight, bow * 2 + 8, bow + 4 + labelW + 10)
+        }
+        scene.extraRight = extraRight > PAD ? Math.ceil(extraRight - PAD) : 0
         scene.width = PAD * 2 + maxW + scene.extraRight
         const bx = PAD
         let y = PAD + titleBand
