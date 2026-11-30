@@ -1,6 +1,6 @@
 {
   "name": "@worktool/dsh-diagram",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Render beautiful box-and-arrow diagrams from fenced diagram/svg code blocks in DSH chat.",
   "type": "module",
   "license": "MIT",

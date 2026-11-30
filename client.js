@@ -27,6 +27,18 @@ window.__ModuleLoader__.load({
 
     // Build a deterministic scene (all coordinates resolved) from a spec.
     // Throws on invalid input so the caller can fall back to the plain block.
+    function measureText(value, size) {
+      const str = String(value == null ? '' : value)
+      let w = 0
+      for (const ch of str) {
+        const cp = ch.codePointAt(0)
+        if (cp >= 0x2e80) w += size
+        else if (ch === ' ') w += size * 0.3
+        else w += size * 0.56
+      }
+      return w
+    }
+
     function buildScene(spec) {
       const nodes = Array.isArray(spec.nodes) ? spec.nodes : []
       if (!nodes.length) throw new Error('diagram: no nodes')
@@ -34,26 +46,12 @@ window.__ModuleLoader__.load({
       const title = typeof spec.title === 'string' && spec.title ? spec.title : ''
       const pad = 26
       const titleBand = title ? 34 : 0
-      const boxW = rowMode ? 156 : 190
+      const baseBoxW = rowMode ? 156 : 190
       const boxH = rowMode ? 76 : 62
-      const gap = rowMode ? 128 : 92
+      const baseGap = rowMode ? 128 : 92
       const n = nodes.length
-      const width = rowMode ? pad * 2 + n * boxW + (n - 1) * gap : pad * 2 + boxW
-      const height = rowMode
-        ? pad * 2 + titleBand + boxH
-        : pad * 2 + titleBand + n * boxH + (n - 1) * gap
 
-      const scene = {
-        width: width,
-        height: height,
-        pad: pad,
-        titleBand: titleBand,
-        title: title,
-        boxes: [],
-        arrows: [],
-        accents: [],
-      }
-
+      const nodeDefs = []
       const indexById = Object.create(null)
       for (let i = 0; i < n; i++) {
         let node = nodes[i]
@@ -61,35 +59,20 @@ window.__ModuleLoader__.load({
         if (!node || typeof node !== 'object') node = {}
         const toneName =
           typeof node.tone === 'string' && TONES[node.tone] ? node.tone : AUTO_TONES[i % AUTO_TONES.length]
-        const tone = TONES[toneName]
+        const label = node.label == null ? (node.id != null ? String(node.id) : String(i)) : String(node.label)
+        const sub = node.sublabel == null ? '' : String(node.sublabel)
+        const needW = Math.max(measureText(label, 15) + 36, measureText(sub, 12.5) + 28)
+        const w = Math.max(baseBoxW, Math.ceil(needW))
         const nodeId = node.id != null ? String(node.id) : String(i)
-        let x, y
-        if (rowMode) {
-          x = pad + i * (boxW + gap)
-          y = pad + titleBand
-        } else {
-          x = (width - boxW) / 2
-          y = pad + titleBand + i * (boxH + gap)
-        }
-        scene.boxes.push({
-          x: x,
-          y: y,
-          w: boxW,
-          h: boxH,
-          cx: x + boxW / 2,
-          cy: y + boxH / 2,
-          label: node.label == null ? nodeId : String(node.label),
-          sub: node.sublabel == null ? '' : String(node.sublabel),
-          tone: tone,
-          toneName: toneName,
-        })
+        nodeDefs.push({ nodeId: nodeId, toneName: toneName, tone: TONES[toneName], label: label, sub: sub, w: w })
         indexById[nodeId] = i
         indexById[String(i)] = i
       }
 
-      const links = Array.isArray(spec.links) ? spec.links : []
-      for (let i = 0; i < links.length; i++) {
-        let link = links[i]
+      const rawLinks = Array.isArray(spec.links) ? spec.links : []
+      const linkDefs = []
+      for (let i = 0; i < rawLinks.length; i++) {
+        let link = rawLinks[i]
         if (Array.isArray(link)) {
           link = { from: link[0], to: link[1], forward: link[2], backward: link[3], tone: link[4] }
         }
@@ -97,33 +80,117 @@ window.__ModuleLoader__.load({
         const ai = indexById[String(link.from)]
         const bi = indexById[String(link.to)]
         if (ai === undefined || bi === undefined || ai === bi) continue
-        const A = scene.boxes[ai]
-        const B = scene.boxes[bi]
         const toneName =
-          typeof link.tone === 'string' && TONES[link.tone] ? link.tone : A.toneName || 'blue'
-        const tone = TONES[toneName]
-        scene.accents.push(tone.accent)
+          typeof link.tone === 'string' && TONES[link.tone] ? link.tone : nodeDefs[ai].toneName || 'blue'
         const forward = link.forward != null ? String(link.forward) : link.label != null ? String(link.label) : ''
         const backward = link.backward != null ? String(link.backward) : ''
+        linkDefs.push({
+          ai: ai,
+          bi: bi,
+          toneName: toneName,
+          forward: forward,
+          backward: backward,
+          adjacent: Math.abs(ai - bi) === 1,
+        })
+      }
 
-        if (rowMode) {
-          const x1 = A.x + A.w
-          const x2 = B.x
-          if (backward) {
-            scene.arrows.push({ x1: x1, y1: A.cy - 16, x2: x2, y2: A.cy - 16, tone: tone.accent, label: forward, lx: (x1 + x2) / 2, ly: A.cy - 25, anchor: 'middle' })
-            scene.arrows.push({ x1: x2, y1: A.cy + 16, x2: x1, y2: A.cy + 16, tone: tone.accent, label: backward, lx: (x1 + x2) / 2, ly: A.cy + 38, anchor: 'middle' })
+      const scene = {
+        width: 0,
+        height: 0,
+        pad: pad,
+        titleBand: titleBand,
+        title: title,
+        boxes: [],
+        arrows: [],
+        accents: [],
+        extraBottom: 0,
+        extraRight: 0,
+      }
+
+      let laneCount = 0
+      for (const l of linkDefs) if (!l.adjacent) laneCount++
+
+      if (rowMode) {
+        const gaps = new Array(Math.max(0, n - 1)).fill(baseGap)
+        for (const l of linkDefs) {
+          if (!l.adjacent) continue
+          const gi = Math.min(l.ai, l.bi)
+          const need = Math.max(measureText(l.forward, 11.5), measureText(l.backward, 11.5)) + 28
+          if (need > gaps[gi]) gaps[gi] = Math.ceil(need)
+        }
+        let x = pad
+        let right = pad
+        for (let i = 0; i < n; i++) {
+          const d = nodeDefs[i]
+          scene.boxes.push({ x: x, y: pad + titleBand, w: d.w, h: boxH, cx: x + d.w / 2, cy: pad + titleBand + boxH / 2, label: d.label, sub: d.sub, tone: d.tone, toneName: d.toneName })
+          x += d.w
+          right = x
+          if (i < n - 1) x += gaps[i]
+        }
+        scene.extraBottom = laneCount ? 34 + (laneCount - 1) * 22 + 28 : 0
+        scene.width = right + pad
+        scene.height = pad * 2 + titleBand + boxH + scene.extraBottom
+        const boxBottom = pad + titleBand + boxH
+        let lane = 0
+        for (const l of linkDefs) {
+          const A = scene.boxes[l.ai]
+          const B = scene.boxes[l.bi]
+          const tone = TONES[l.toneName]
+          scene.accents.push(tone.accent)
+          if (l.adjacent) {
+            const forwardFlow = l.bi > l.ai
+            const x1 = forwardFlow ? A.x + A.w : A.x
+            const x2 = forwardFlow ? B.x : B.x + B.w
+            if (l.backward) {
+              scene.arrows.push({ x1: x1, y1: A.cy - 16, x2: x2, y2: A.cy - 16, tone: tone.accent, label: l.forward, lx: (x1 + x2) / 2, ly: A.cy - 25, anchor: 'middle' })
+              scene.arrows.push({ x1: x2, y1: A.cy + 16, x2: x1, y2: A.cy + 16, tone: tone.accent, label: l.backward, lx: (x1 + x2) / 2, ly: A.cy + 38, anchor: 'middle' })
+            } else {
+              scene.arrows.push({ x1: x1, y1: A.cy, x2: x2, y2: A.cy, tone: tone.accent, label: l.forward, lx: (x1 + x2) / 2, ly: A.cy - 12, anchor: 'middle' })
+            }
           } else {
-            scene.arrows.push({ x1: x1, y1: A.cy, x2: x2, y2: A.cy, tone: tone.accent, label: forward, lx: (x1 + x2) / 2, ly: A.cy - 12, anchor: 'middle' })
+            const bow = 34 + lane * 22
+            const midX = (A.cx + B.cx) / 2
+            const d = 'M ' + A.cx + ' ' + boxBottom + ' Q ' + midX + ' ' + (boxBottom + bow * 2) + ' ' + B.cx + ' ' + (boxBottom + 1)
+            lane++
+            scene.arrows.push({ d: d, tone: tone.accent, label: l.forward, lx: midX, ly: boxBottom + bow + 4, anchor: 'middle' })
           }
-        } else {
-          const y1 = A.y + A.h
-          const y2 = B.y
-          const lx = A.cx + A.w / 2 + 10
-          if (backward) {
-            scene.arrows.push({ x1: A.cx - 14, y1: y1, x2: B.cx - 14, y2: y2, tone: tone.accent, label: forward, lx: lx, ly: (y1 + y2) / 2 - 4, anchor: 'start' })
-            scene.arrows.push({ x1: B.cx + 14, y1: y2, x2: A.cx + 14, y2: y1, tone: tone.accent, label: backward, lx: lx, ly: (y1 + y2) / 2 + 14, anchor: 'start' })
+        }
+      } else {
+        const maxW = nodeDefs.reduce(function (m, d) { return Math.max(m, d.w) }, baseBoxW)
+        scene.extraRight = laneCount ? 34 + (laneCount - 1) * 22 + 28 : 0
+        scene.width = pad * 2 + maxW + scene.extraRight
+        const bx = pad
+        let y = pad + titleBand
+        for (let i = 0; i < n; i++) {
+          const d = nodeDefs[i]
+          scene.boxes.push({ x: bx, y: y, w: maxW, h: boxH, cx: bx + maxW / 2, cy: y + boxH / 2, label: d.label, sub: d.sub, tone: d.tone, toneName: d.toneName })
+          y += boxH + baseGap
+        }
+        scene.height = pad * 2 + titleBand + n * boxH + (n - 1) * baseGap
+        let lane = 0
+        for (const l of linkDefs) {
+          const A = scene.boxes[l.ai]
+          const B = scene.boxes[l.bi]
+          const tone = TONES[l.toneName]
+          scene.accents.push(tone.accent)
+          if (l.adjacent) {
+            const forwardFlow = l.bi > l.ai
+            const y1 = forwardFlow ? A.y + A.h : A.y
+            const y2 = forwardFlow ? B.y : B.y + B.h
+            const lx = A.cx + maxW / 2 + 10
+            if (l.backward) {
+              scene.arrows.push({ x1: A.cx - 14, y1: y1, x2: B.cx - 14, y2: y2, tone: tone.accent, label: l.forward, lx: lx, ly: (y1 + y2) / 2 - 4, anchor: 'start' })
+              scene.arrows.push({ x1: B.cx + 14, y1: y2, x2: A.cx + 14, y2: y1, tone: tone.accent, label: l.backward, lx: lx, ly: (y1 + y2) / 2 + 14, anchor: 'start' })
+            } else {
+              scene.arrows.push({ x1: A.cx, y1: y1, x2: B.cx, y2: y2, tone: tone.accent, label: l.forward, lx: A.cx + 14, ly: (y1 + y2) / 2 + 2, anchor: 'start' })
+            }
           } else {
-            scene.arrows.push({ x1: A.cx, y1: y1, x2: B.cx, y2: y2, tone: tone.accent, label: forward, lx: A.cx + 14, ly: (y1 + y2) / 2 + 2, anchor: 'start' })
+            const bow = 34 + lane * 22
+            const edgeX = bx + maxW
+            const midY = (A.cy + B.cy) / 2
+            const d = 'M ' + edgeX + ' ' + A.cy + ' Q ' + (edgeX + bow * 2) + ' ' + midY + ' ' + (edgeX + 1) + ' ' + B.cy
+            lane++
+            scene.arrows.push({ d: d, tone: tone.accent, label: l.forward, lx: edgeX + bow + 4, ly: midY, anchor: 'start' })
           }
         }
       }
@@ -196,9 +263,13 @@ window.__ModuleLoader__.load({
       }
       for (let i = 0; i < scene.arrows.length; i++) {
         const a = scene.arrows[i]
-        kids.push(e('line', { key: 'ln' + i, x1: a.x1, y1: a.y1, x2: a.x2, y2: a.y2, stroke: a.tone, strokeWidth: 1.6, strokeLinecap: 'round', markerEnd: markerUrl(a.tone) }))
+        if (a && a.d) {
+          kids.push(e('path', { key: 'ln' + i, d: a.d, fill: 'none', stroke: a.tone, strokeWidth: 1.6, strokeLinecap: 'round', strokeLinejoin: 'round', markerEnd: markerUrl(a.tone) }))
+        } else {
+          kids.push(e('line', { key: 'ln' + i, x1: a.x1, y1: a.y1, x2: a.x2, y2: a.y2, stroke: a.tone, strokeWidth: 1.6, strokeLinecap: 'round', markerEnd: markerUrl(a.tone) }))
+        }
         if (a.label) {
-          kids.push(e('text', { key: 'lt' + i, x: a.lx, y: a.ly, textAnchor: a.anchor || 'middle', fontFamily: FONT, fontSize: 11.5, fontWeight: 600, fill: a.tone }, a.label))
+          kids.push(e('text', { key: 'lt' + i, x: a.lx, y: a.ly, textAnchor: a.anchor || 'middle', fontFamily: FONT, fontSize: 11.5, fontWeight: 600, fill: a.tone, stroke: '#ffffff', strokeWidth: 3, strokeLinejoin: 'round', paintOrder: 'stroke' }, a.label))
         }
       }
 
