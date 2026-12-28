@@ -419,6 +419,80 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const SRC_BTN = {
+      appearance: 'none',
+      border: '1px solid var(--dsw-alias-border-l2, #cfd6dd)',
+      background: 'transparent',
+      color: 'var(--dsw-alias-label-secondary, #64707d)',
+      borderRadius: 6,
+      padding: '1px 8px',
+      fontSize: 12,
+      lineHeight: '20px',
+      fontFamily: 'inherit',
+      cursor: 'pointer',
+    }
+
+    function copyToClipboard(text) {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
+          return navigator.clipboard.writeText(text)
+        }
+      } catch (err) {}
+      try {
+        const ta = document.createElement('textarea')
+        ta.value = text
+        ta.style.position = 'fixed'
+        ta.style.opacity = '0'
+        document.body.appendChild(ta)
+        ta.select()
+        const ok = document.execCommand('copy')
+        document.body.removeChild(ta)
+        return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'))
+      } catch (err) {
+        return Promise.reject(err)
+      }
+    }
+
+    // Collapsed by default: a small "显示原文" button right-aligned above the
+    // graphic, expanding the original fence text in a selectable <pre>.
+    function SourcePanel(props) {
+      const code = props.code || ''
+      const [open, setOpen] = React.useState(false)
+      const [copied, setCopied] = React.useState(false)
+
+      function handleCopy() {
+        copyToClipboard(code).then(function () {
+          setCopied(true)
+          setTimeout(function () { setCopied(false) }, 1500)
+        }).catch(function () {})
+      }
+
+      const bar = e(
+        'div',
+        { style: { display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 6, marginTop: 6 } },
+        open ? e('button', { type: 'button', onClick: handleCopy, title: '复制原文', style: SRC_BTN }, copied ? '已复制' : '复制原文') : null,
+        e('button', { type: 'button', onClick: function () { setOpen(!open) }, 'aria-expanded': open, style: SRC_BTN }, open ? '收起原文' : '显示原文')
+      )
+      const block = open
+        ? e('pre', {
+            style: {
+              margin: '6px 0 0',
+              padding: '10px 12px',
+              borderRadius: 8,
+              border: '1px solid var(--dsw-alias-border-l2, #cfd6dd)',
+              background: 'var(--dsw-alias-bg-layer-2, #f5f7fa)',
+              color: 'var(--dsw-alias-label-primary, #33414d)',
+              fontSize: 12.5,
+              lineHeight: 1.55,
+              overflowX: 'auto',
+              whiteSpace: 'pre',
+              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+            },
+          }, code)
+        : null
+      return e('div', { style: { width: '100%' } }, bar, block)
+    }
+
     function DiagramLayer(props) {
       const code = props.code || ''
       const keyPrefix = React.useMemo(function () {
@@ -461,8 +535,13 @@ window.__ModuleLoader__.load({
       const scroll = availW > 0 && scene.width > availW
       return e(
         'div',
-        { ref: wrapRef, style: { width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' } },
-        renderScene(scene, keyPrefix, scroll ? scene.width : 0),
+        { ref: wrapRef, style: { width: '100%' } },
+        e(SourcePanel, { key: 'source', code: code }),
+        e(
+          'div',
+          { style: { width: '100%', overflowX: 'auto', WebkitOverflowScrolling: 'touch' } },
+          renderScene(scene, keyPrefix, scroll ? scene.width : 0),
+        ),
       )
     }
 
@@ -478,10 +557,15 @@ window.__ModuleLoader__.load({
       if (props.streaming) return props.children
       const code = props.code || ''
       if (!/<\s*svg[\s>]/i.test(code)) return props.children
-      return e('div', {
-        style: { width: '100%', overflowX: 'auto', margin: '10px 0' },
-        dangerouslySetInnerHTML: { __html: sanitizeSvg(code) },
-      })
+      return e(
+        'div',
+        { style: { width: '100%' } },
+        e(SourcePanel, { key: 'source', code: code }),
+        e('div', {
+          style: { width: '100%', overflowX: 'auto', margin: '10px 0' },
+          dangerouslySetInnerHTML: { __html: sanitizeSvg(code) },
+        }),
+      )
     }
 
     return {
